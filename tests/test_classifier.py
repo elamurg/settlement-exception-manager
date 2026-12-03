@@ -162,7 +162,7 @@ def test_a_cause_outside_the_taxonomy_is_rejected(cause: Any) -> None:
 
 def test_citing_a_field_the_break_does_not_have_is_rejected() -> None:
     """The grounding rule: price is on the trade, but it isn't in this break's evidence."""
-    with pytest.raises(ValueError, match="you cited \['price'\].*cite only from \['quantity'\]"):
+    with pytest.raises(ValueError, match=r"you cited \['price'\].*cite only from \['quantity'\]"):
         parse_classification(answer(evidence_fields=["quantity", "price"]), BREAK)
 
 
