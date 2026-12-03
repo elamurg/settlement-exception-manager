@@ -218,7 +218,7 @@ def draft(
     )
 
 
-def _resolution(brk: Break, result: AgentResult[Proposal]) -> Resolution:
+def to_resolution(brk: Break, result: AgentResult[Proposal]) -> Resolution:
     """The proposal as a Resolution waiting for a human decision. Status is always PROPOSED,
     and the proposer is the drafter, so SE-14's maker-checker makes a person approve it"""
     return Resolution(
