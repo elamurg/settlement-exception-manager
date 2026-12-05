@@ -7,11 +7,14 @@ language: en-GB
 reviews:
   profile: assertive # more comments; switch to "chill" if it gets noisy
   request_changes_workflow: false # comment only: approval stays with a person
+  auto_approvals:
+    allow_author_approval: false # an author can't "@coderabbitai approve" their own PR
   high_level_summary: true
   poem: false
   auto_review:
     enabled: true
     drafts: false
+    auto_pause_after_reviewed_commits: 0 # never pause: we push many small commits
   path_filters:
     - "!**/__pycache__/**"
     - "!LEARNING.md"
