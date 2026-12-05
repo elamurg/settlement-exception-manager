@@ -10,6 +10,16 @@ Ticket details are in [docs/backlog.md](docs/backlog.md). The design rules are i
 
 Owning a ticket means you build it. **It doesn't mean nobody else looks at it.** Every PR is reviewed by the other person, so both of us end up knowing the whole system.
 
+Every PR gets three reviews, each with its own job:
+
+| Reviewer | What it checks | Blocks the merge? |
+|---|---|---|
+| **CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) | Lint, types, tests, build. The same answer every time. | Yes |
+| **CodeRabbit** ([.coderabbit.yaml](.coderabbit.yaml)) | A first read: bugs, unclear code, and the project's ground rules. It can be wrong. | No, it only comments |
+| **The other person** | Does it do what the ticket asks, and is the design right? | Yes, one approval is required |
+
+CodeRabbit catches the mechanical problems so the human review doesn't have to. It never replaces it: a bot approving the author's code would break ground rule 4.
+
 ## Ticket assignments
 
 ### Sprint 0: Scaffolding
@@ -112,13 +122,15 @@ If one of us finishes early or gets stuck, swap tickets. Update this table in th
    - Require a pull request before merging.
    - Require 1 approval.
    - Require status checks to pass (switch this on once SE-03 CI exists).
-3. **Tina** accepts the invite and clones the repo:
+   - Don't make CodeRabbit a required check. Its comments are advice, and a person decides what to do with them.
+3. **Ela** installs CodeRabbit: sign in at [coderabbit.ai](https://coderabbit.ai) with GitHub and give it access to this repository only. It reads [.coderabbit.yaml](.coderabbit.yaml) from the branch being reviewed. To see the settings it actually loaded, comment `@coderabbitai configuration` on any PR.
+4. **Tina** accepts the invite and clones the repo:
    ```bash
    git clone <repo-url>
    cd settlement-exception-manager
    ```
-4. **Both of us** create a GitHub Issue for each ticket, titled `SE-XX · <name>` and assigned to its owner. Add them to a GitHub Project board with three columns: **To do**, **In progress**, **Done**.
-5. **After SE-01 is merged**, both of us set up the local environment:
+5. **Both of us** create a GitHub Issue for each ticket, titled `SE-XX · <name>` and assigned to its owner. Add them to a GitHub Project board with three columns: **To do**, **In progress**, **Done**.
+6. **After SE-01 is merged**, both of us set up the local environment:
    ```bash
    python -m venv .venv
    source .venv/bin/activate
@@ -157,21 +169,34 @@ If one of us finishes early or gets stuck, swap tickets. Update this table in th
 7. **Open a pull request** on GitHub:
    - Title: `SE-06 · Penalty accrual`
    - Description: what you built, how you tested it, anything you're unsure about, and `Closes #<issue-number>` so the issue closes on merge.
-   - Request a review from the other person.
-8. **Respond to review comments** by pushing more commits to the same branch. The PR updates automatically.
-9. **Merge** once it's approved and CI is green. Use **Squash and merge** so each ticket is one commit on `main`. Then delete the branch.
-10. **Move the issue** to *Done* (this happens automatically if you used `Closes #...`).
+   - Open it as a **draft** while you're still working on it. CodeRabbit skips drafts, so it won't comment on half-finished code.
+8. **Go through CodeRabbit's review** once you mark the PR *Ready for review*. It posts a summary and line comments within a few minutes. For each comment:
+   - fix it and push, or
+   - reply saying why not, for example "intentional: see the docstring". You can also reply `@coderabbitai` and a question if a comment is unclear.
+
+   It reviews each new push. Don't argue with it at length: if it's wrong, say so once and resolve the thread.
+9. **Request a review from the other person** once every CodeRabbit comment is fixed or answered. Their time goes on what the bot can't judge.
+10. **Respond to review comments** by pushing more commits to the same branch. The PR updates automatically.
+11. **Merge** once it's approved and CI is green. Use **Squash and merge** so each ticket is one commit on `main`. Then delete the branch.
+12. **Move the issue** to *Done* (this happens automatically if you used `Closes #...`).
 
 ### Reviewing the other person's PR
 
-Try to review within one working day, since the other person may be waiting on it. Check:
+Try to review within one working day, since the other person may be waiting on it.
+
+By the time you're asked, CI is green and CodeRabbit's comments have been fixed or answered. Skim its threads, since a dismissed comment is worth a second look, but spend your time on what it can't judge:
 
 - [ ] Does it do what the ticket's **"Done when"** says?
-- [ ] Are there tests, and do they cover the edge cases the ticket mentions?
+- [ ] Do the tests **prove** the Done-when, or do they only run the code? Would a test fail if the rule were broken?
+- [ ] Is the domain right? A policy table, a tolerance or a state transition can be valid code and still wrong for operations.
+- [ ] Is the design right for the tickets that come next? Check the backlog for what will build on it.
+- [ ] Can you understand the code without asking the author? If not, ask for clearer names or a comment.
+
+CodeRabbit is told to flag these ground-rule checks, but they're still your responsibility, because it can miss them:
+
 - [ ] **No floats** for money or quantities. `Decimal` only, with explicit rounding.
 - [ ] `domain/` imports nothing from other packages.
 - [ ] No model (AI) call does matching, maths or amendments.
-- [ ] Can you understand the code without asking the author? If not, ask for clearer names or a comment.
 
 Choose **Approve** if it's good, or **Request changes** with specific comments. If something is just a suggestion, say so ("nit:") so it doesn't block the merge.
 
@@ -227,4 +252,6 @@ These come from the project's design and apply to everyone:
 1. A model may read, classify, summarise and draft. **A model may never match, calculate or amend.**
 2. `Decimal` everywhere. Floats never touch money or quantities.
 3. Every ticket has tests before it merges.
-4. Nobody approves their own PR, the same maker-checker rule the system enforces.
+4. Nobody approves their own PR, the same maker-checker rule the system enforces. A bot doesn't count as the checker: approval comes from the other person.
+
+When a ground rule changes, update the matching instruction in [.coderabbit.yaml](.coderabbit.yaml) in the same PR, so the automated review keeps checking the rules we actually have.

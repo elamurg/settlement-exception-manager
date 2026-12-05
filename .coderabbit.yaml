@@ -1,0 +1,48 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit reviews every PR first, so the human review can focus on design and domain
+# correctness. It comments; it never approves. Approval stays with the other person
+# (ground rule 4 in CONTRIBUTION.md).
+language: en-GB
+
+reviews:
+  profile: assertive # more comments; switch to "chill" if it gets noisy
+  request_changes_workflow: false # comment only: approval stays with a person
+  high_level_summary: true
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!**/__pycache__/**"
+    - "!LEARNING.md"
+  path_instructions:
+    - path: "src/settlement/**/*.py"
+      instructions: |
+        Money, prices, quantities and confidences must be Decimal. Flag any float,
+        float() call, or float literal used for them.
+        Domain dataclasses are frozen with slots and validate in __post_init__;
+        flag one that skips validation.
+    - path: "src/settlement/agents/**/*.py"
+      instructions: |
+        A model may read, classify, summarise and draft. It may never match,
+        calculate or amend. Flag any agent code that imports settlement.domain.controls
+        or settlement.storage, or that sets a Resolution status other than PROPOSED.
+        Every fact in model output must trace to the break's evidence; flag text
+        that reaches a Resolution without going through a check.
+    - path: "src/settlement/domain/**/*.py"
+      instructions: |
+        No model calls, network or I/O in the domain layer. Pure Python only, and
+        domain/ imports nothing from other settlement packages.
+    - path: "tests/**/*.py"
+      instructions: |
+        Tests never call the real API: they use FakeModelClient. Regex in
+        pytest.raises(match=...) must be a raw string. Tests do not import
+        from other test modules.
+    - path: "prompts/**/*.md"
+      instructions: |
+        A prompt change changes behaviour. Check it lists only actions and break
+        types that exist in domain/models.py, and that a new version is a new file,
+        not an edit to an old one.
+
+chat:
+  auto_reply: true
