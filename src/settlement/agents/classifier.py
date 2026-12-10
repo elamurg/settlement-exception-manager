@@ -8,6 +8,7 @@ In order to make the answer trustworthy there are two rules:
 import json
 import re
 from dataclasses import dataclass, replace
+from datetime import datetime
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
@@ -17,6 +18,7 @@ from settlement.agents.prompts import Prompt, load_prompt
 from settlement.agents.runner import AgentContext, AgentResult, AgentSpec, run_agent
 from settlement.domain.errors import InvalidModel
 from settlement.domain.models import (
+    AuditEvent,
     Break,
     BreakType,
     SettlementInstruction,
@@ -144,15 +146,33 @@ def classify(brk: Break, *, prompt: Prompt, context: AgentContext) -> AgentResul
     )
 
 
-def classified(brk: Break, result: AgentResult[Classification]) -> Break:
-    """A copy of the break carrying the classifier's type, confidence and prompt version.
-    The original keeps the engine's label, so the audit trail cna record both."""
-    return replace(
+def classified(
+    brk: Break, result: AgentResult[Classification], *, event_id: str, at: datetime
+) -> tuple[Break, AuditEvent]:
+    """A copy of the break carrying the classifier's type, confidence and prompt version,
+    and the audit event that records the change, the way domain/lifecycle.py's transition
+    returns one. Returning both means the relabel can't happen without its record.
+
+    break_id doesn't change, even though it contains the engine's type: it is the break's
+    identity, and resolutions and audit history refer to it. The event's before and after
+    hold the engine's type and the classifier's, so the audit trail shows both."""
+    relabelled = replace(
         brk,
         break_type=result.output.root_cause,
         confidence=result.output.confidence,
         prompt_version=result.prompt_version,
     )
+    event = AuditEvent(
+        event_id=event_id,
+        entity_type="Break",
+        entity_id=brk.break_id,
+        event_type="BREAK_CLASSIFIED",
+        actor=f"{CLASSIFIER}/{result.prompt_version}",
+        occurred_at=at,
+        before=brk.break_type.value,
+        after=relabelled.break_type.value,
+    )
+    return relabelled, event
 
 
 def _ours(side: Trade | SettlementInstruction | None) -> dict[str, Any] | None:

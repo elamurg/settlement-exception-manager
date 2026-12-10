@@ -225,12 +225,39 @@ def test_classified_copies_the_answer_onto_the_break() -> None:
     client = FakeModelClient(reply(json.dumps(answer(root_cause="CORPORATE_ACTION"))))
     result = classify(BREAK, prompt=PROMPT, context=context(client))
 
-    relabelled = classified(BREAK, result)
+    relabelled, _ = classified(BREAK, result, event_id="E-1", at=NOW)
 
     assert relabelled.break_type == BreakType.CORPORATE_ACTION
     assert relabelled.confidence == Decimal("0.9")
     assert relabelled.prompt_version == "v1"
     assert BREAK.break_type == BreakType.QUANTITY_BREAK
+
+
+def test_a_relabel_keeps_the_id_and_audits_both_types() -> None:
+    """The id stays as the engine raised it, so resolutions and history still point at it.
+    The audit event is where the change from the engine's type to the classifier's is kept."""
+    client = FakeModelClient(reply(json.dumps(answer(root_cause="CORPORATE_ACTION"))))
+    result = classify(BREAK, prompt=PROMPT, context=context(client))
+
+    relabelled, event = classified(BREAK, result, event_id="E-1", at=NOW)
+
+    assert relabelled.break_id == BREAK.break_id == "B-QUANTITY_BREAK-T-1"
+    assert event.entity_type == "Break"
+    assert event.entity_id == "B-QUANTITY_BREAK-T-1"
+    assert event.event_type == "BREAK_CLASSIFIED"
+    assert event.actor == "classifier/v1"
+    assert (event.before, event.after) == ("QUANTITY_BREAK", "CORPORATE_ACTION")
+    assert event.occurred_at == NOW
+
+
+def test_agreeing_with_the_engine_is_audited_too() -> None:
+    """A classification that confirms the engine's type is still a decision worth a record."""
+    client = FakeModelClient(reply(json.dumps(answer())))
+    result = classify(BREAK, prompt=PROMPT, context=context(client))
+
+    _, event = classified(BREAK, result, event_id="E-1", at=NOW)
+
+    assert (event.before, event.after) == ("QUANTITY_BREAK", "QUANTITY_BREAK")
 
 
 def test_prompt_v1_loads_and_names_every_break_type() -> None:
