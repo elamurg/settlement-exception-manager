@@ -244,6 +244,14 @@ def test_two_cases_with_the_same_id() -> None:
         parse_golden_set(HEADER + case + case)
 
 
+@pytest.mark.parametrize("case_id", ["generated", "stock-split/T-1"])
+def test_a_case_id_that_could_share_a_record_name_is_refused(case_id: str) -> None:
+    """Records are named "<case id>/<trade id>", and the generated part's "generated/<trade
+    id>". Case "generated" with trade T-1 would be the same record as generated trade T-1."""
+    with pytest.raises(GoldenSetError, match=f"id '{case_id}' is not allowed"):
+        parse_golden_set(one_case("").replace('id: "c1"', f'id: "{case_id}"'))
+
+
 def test_missing_file_names_it(tmp_path: Path) -> None:
     with pytest.raises(GoldenSetError, match="nope.yaml: cannot read file"):
         load_golden_set(tmp_path / "nope.yaml")
