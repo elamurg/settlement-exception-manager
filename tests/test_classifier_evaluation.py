@@ -23,7 +23,11 @@ from settlement.domain.models import (
     Side,
     Trade,
 )
-from settlement.evaluation.classification import ClassifierSetup, score_classifier
+from settlement.evaluation.classification import (
+    ClassifierFailure,
+    ClassifierSetup,
+    score_classifier,
+)
 from settlement.evaluation.metrics import Ratio
 from settlement.evaluation.outcomes import Outcomes, frozen
 
@@ -118,8 +122,34 @@ def test_every_call_is_costed_including_failures() -> None:
     assert scores.breaks == 2
     assert scores.cost == Decimal("0.014")
     assert scores.cost_per_break == Decimal("0.007")
-    assert scores.failed == (("B-PRICE_BREAK-price", "classifier: took too long"),)
+    assert scores.failed == (
+        ClassifierFailure("price/T-1", "B-PRICE_BREAK-price", "classifier: took too long"),
+    )
     assert scores.classifier[BreakType.PRICE_BREAK].recall == Ratio(0, 1)
+
+
+def test_a_failure_says_which_record_when_two_cases_share_a_break_id() -> None:
+    """Two cases can raise the same break id; the record key tells their failures apart."""
+    found = [("stock-split/T-1", SPLIT), ("reverse-split/T-1", SPLIT)]
+    expected = Outcomes(
+        clean=frozenset(),
+        broken=frozen(
+            {
+                "stock-split/T-1": {BreakType.CORPORATE_ACTION},
+                "reverse-split/T-1": {BreakType.CORPORATE_ACTION},
+            }
+        ),
+        unresolved=frozenset(),
+    )
+    client = FakeModelClient(
+        reply(says("CORPORATE_ACTION", "quantity")), AgentTimeout("classifier", "took too long")
+    )
+
+    scores = score_classifier(found, expected, setup(client))
+
+    assert [(f.record, f.break_id) for f in scores.failed] == [
+        ("reverse-split/T-1", "B-QUANTITY_BREAK-split")
+    ]
 
 
 def test_a_limit_classifies_only_the_first_records() -> None:
