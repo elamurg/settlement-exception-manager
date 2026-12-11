@@ -13,7 +13,14 @@ from dataclasses import dataclass, replace
 from decimal import Decimal
 
 from settlement.agents.classifier import classify
-from settlement.agents.errors import AgentError
+from settlement.agents.errors import (
+    AgentError,
+    AgentRefused,
+    AgentTimeout,
+    AgentTruncated,
+    AgentUnavailable,
+    InvalidAgentOutput,
+)
 from settlement.agents.ledger import CostLedger
 from settlement.agents.prompts import Prompt
 from settlement.agents.records import CallRecord
@@ -34,11 +41,27 @@ class ClassifierSetup:
             raise ValueError("limit must be at least 1")
 
 
+# Why a break got no answer, as a fixed word. Not the error's own text: that can quote what
+# the model sent back, and reports are read by people who shouldn't see raw model output.
+FAILURE_CODES: Mapping[type[AgentError], str] = {
+    InvalidAgentOutput: "invalid_output",
+    AgentRefused: "refused",
+    AgentTruncated: "truncated",
+    AgentTimeout: "timeout",
+    AgentUnavailable: "unavailable",
+}
+
+
+def failure_code(error: AgentError) -> str:
+    return FAILURE_CODES.get(type(error), "agent_error")
+
+
 @dataclass(frozen=True, slots=True)
 class ClassifierFailure:
     """A break the classifier gave no answer for. The record says which case it came from:
     two cases can raise breaks with the same id (B-QUANTITY_BREAK-T-1 in both stock-split/T-1
-    and reverse-split/T-1), so the id alone can't say which one failed."""
+    and reverse-split/T-1), so the id alone can't say which one failed. 'why' is one of
+    FAILURE_CODES."""
 
     record: str
     break_id: str
@@ -56,6 +79,9 @@ class ClassifierScores:
     engine: Mapping[BreakType, TypeAccuracy]
     classifier: Mapping[BreakType, TypeAccuracy]
     cost: Decimal
+    # The name of the error that stopped the run early, such as AuthenticationError, or None.
+    # Records and breaks then count only what was scored before it; cost counts every call.
+    stopped: str | None = None
 
     @property
     def cost_per_break(self) -> Decimal | None:
@@ -95,6 +121,8 @@ def score_classifier(
     engine_pairs: list[tuple[frozenset[BreakType], set[BreakType]]] = []
     classifier_pairs: list[tuple[frozenset[BreakType], set[BreakType]]] = []
     failed: list[ClassifierFailure] = []
+    scored: list[str] = []
+    stopped: str | None = None
     for record in chosen:
         right = expected.broken.get(record, frozenset())
         engine_says: set[BreakType] = set()
@@ -104,20 +132,29 @@ def score_classifier(
             try:
                 result = classify(brk, prompt=setup.prompt, context=context)
             except AgentError as e:
-                failed.append(ClassifierFailure(record, brk.break_id, str(e)))
+                failed.append(ClassifierFailure(record, brk.break_id, failure_code(e)))
                 continue
+            except Exception as e:
+                # Not one break's problem, such as a bad API key: every later call would
+                # fail the same way. Stop, and keep what was scored and paid for so far.
+                stopped = type(e).__name__
+                break
             classifier_says.add(result.output.root_cause)
+        if stopped is not None:
+            break  # this record is half done, so it isn't scored
         engine_pairs.append((right, engine_says))
         classifier_pairs.append((right, classifier_says))
+        scored.append(record)
 
     return ClassifierScores(
         prompt_version=setup.prompt.version,
         prompt_fingerprint=setup.prompt.fingerprint,
         limit=setup.limit,
-        records=len(chosen),
-        breaks=sum(len(by_record[record]) for record in chosen),
+        records=len(scored),
+        breaks=sum(len(by_record[record]) for record in scored),
         failed=tuple(failed),
         engine=classification_by_type(engine_pairs),
         classifier=classification_by_type(classifier_pairs),
         cost=tally.total,
+        stopped=stopped,
     )

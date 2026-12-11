@@ -236,3 +236,39 @@ def test_a_run_without_the_classifier_says_so(config: RunConfig) -> None:
 def test_limit_without_classifier_is_refused(config: RunConfig) -> None:
     with pytest.raises(SystemExit):
         main(["--name", "cli", "--golden", str(config.golden), "--limit", "5"])
+
+
+class BadKey:
+    """Stands in for AnthropicModelClient with a wrong API key."""
+
+    def complete(self, request: ModelRequest) -> ModelReply:
+        raise PermissionError("401 invalid x-api-key")
+
+
+def test_a_bad_api_key_still_writes_both_reports_then_fails(
+    config: RunConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine's scores don't need the API, so they're written before the run fails."""
+    monkeypatch.setattr("settlement.evaluation.runner.AnthropicModelClient", BadKey)
+    out = tmp_path / "out"
+
+    with pytest.raises(SystemExit, match="classifier stopped early: PermissionError"):
+        main(
+            [
+                "--name",
+                "cli",
+                "--golden",
+                str(config.golden),
+                "--out",
+                str(out),
+                "--classifier",
+                "v1",
+            ]
+        )
+
+    markdown = next(out.glob("*.md")).read_text(encoding="utf-8")
+    data = json.loads(next(out.glob("*.json")).read_text(encoding="utf-8"))
+    assert "## Scores" in markdown
+    assert "**Stopped early: PermissionError.**" in markdown
+    assert "invalid x-api-key" not in markdown
+    assert data["classifier"]["stopped"] == "PermissionError"
