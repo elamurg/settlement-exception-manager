@@ -252,6 +252,15 @@ def _classifier_markdown(scores: ClassifierScores) -> list[str]:
         f"Cost ${scores.cost:.4f}"
         + (f", ${per_break:.4f} per break." if per_break is not None else ".")
         + f" {len(scores.failed)} got no answer.",
+        *(
+            [
+                "",
+                f"**Stopped early: {scores.stopped}.** The counts above cover only the records "
+                "scored before it; the cost covers every call made.",
+            ]
+            if scores.stopped
+            else []
+        ),
         "",
         "Both columns are scored on the same records: the engine's label, and the classifier's",
         "answer for the same break without that label.",
@@ -324,6 +333,7 @@ def _classifier_json(scores: ClassifierScores | None) -> dict[str, Any] | None:
         "records": scores.records,
         "breaks": scores.breaks,
         "cost": str(scores.cost),  # a string, so the Decimal isn't rounded through a float
+        "stopped": scores.stopped,
         "failed": [
             {"record": f.record, "break_id": f.break_id, "why": f.why} for f in scores.failed
         ],
@@ -428,6 +438,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         spent = result.classification
         print(f"classifier {spent.prompt_version}: ${spent.cost:.4f} for {spent.breaks} breaks")
     print(f"Wrote {markdown} and {data}")
+    if result.classification is not None and result.classification.stopped:
+        # The reports are written first, so the engine's scores and the money spent are kept;
+        # then fail loudly, because something like a bad API key needs fixing.
+        raise SystemExit(f"classifier stopped early: {result.classification.stopped}")
 
 
 if __name__ == "__main__":

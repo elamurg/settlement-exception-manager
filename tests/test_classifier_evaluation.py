@@ -7,7 +7,8 @@ from decimal import Decimal
 
 import pytest
 
-from settlement.agents.errors import AgentTimeout
+from settlement.agents.client import ModelReply, ModelRequest
+from settlement.agents.errors import AgentRefused, AgentTimeout
 from settlement.agents.fake import FakeModelClient, reply
 from settlement.agents.ledger import InMemoryLedger
 from settlement.agents.pricing import parse_price_list
@@ -122,9 +123,7 @@ def test_every_call_is_costed_including_failures() -> None:
     assert scores.breaks == 2
     assert scores.cost == Decimal("0.014")
     assert scores.cost_per_break == Decimal("0.007")
-    assert scores.failed == (
-        ClassifierFailure("price/T-1", "B-PRICE_BREAK-price", "classifier: took too long"),
-    )
+    assert scores.failed == (ClassifierFailure("price/T-1", "B-PRICE_BREAK-price", "timeout"),)
     assert scores.classifier[BreakType.PRICE_BREAK].recall == Ratio(0, 1)
 
 
@@ -183,3 +182,41 @@ def test_a_trade_with_two_breaks_needs_both_types() -> None:
 def test_a_limit_below_one_is_refused() -> None:
     with pytest.raises(ValueError, match="limit"):
         setup(FakeModelClient(), limit=0)
+
+
+def test_a_failure_is_a_fixed_word_not_the_errors_own_text() -> None:
+    """The error's text can quote the model's answer, break data included. Reports show only
+    a fixed word, so nothing the model wrote reaches the people reading them."""
+    leaky = AgentRefused("classifier", "model said: account 12345678 at DEUTDEFF")
+    client = FakeModelClient(reply(says("CORPORATE_ACTION", "quantity")), leaky)
+
+    scores = score_classifier(FOUND, EXPECTED, setup(client))
+
+    assert [f.why for f in scores.failed] == ["refused"]
+
+
+class SecondCallFails:
+    """Answers the first call, then fails the way a bad API key does: with an error that
+    isn't an AgentError, because the adapter lets 401s through on purpose."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def complete(self, request: ModelRequest) -> ModelReply:
+        self.calls += 1
+        if self.calls > 1:
+            raise PermissionError("401 invalid x-api-key")
+        return reply(says("CORPORATE_ACTION", "quantity"))
+
+
+def test_an_error_that_isnt_one_breaks_stops_the_run_and_keeps_what_was_scored() -> None:
+    client = SecondCallFails()
+    context = AgentContext(client=client, ledger=InMemoryLedger(), prices=PRICES, clock=lambda: NOW)
+
+    scores = score_classifier(FOUND, EXPECTED, ClassifierSetup(prompt=PROMPT, context=context))
+
+    assert client.calls == 2  # it stopped: no third call to fail the same way
+    assert scores.stopped == "PermissionError"
+    assert (scores.records, scores.breaks) == (1, 1)  # only split/T-1 was scored
+    assert scores.cost == Decimal("0.014")  # both calls stay on the bill, the failed one too
+    assert scores.classifier[BreakType.CORPORATE_ACTION].recall == Ratio(1, 1)
