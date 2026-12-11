@@ -99,7 +99,7 @@ class ResolutionAction(StrEnum):
 
     AMEND_SSI = "AMEND_SSI"
     REINSTRUCT = "REINSTRUCT"
-    CANCEL = "CANCEL"  # cancel our booking, nothing rebooked (a duplicate)
+    CANCEL = "CANCEL"  # cancel our booking, nothing rebooked
     CANCEL_AND_REBOOK = "CANCEL_AND_REBOOK"
     CHASE_COUNTERPARTY = "CHASE_COUNTERPARTY"
     ESCALATE = "ESCALATE"
