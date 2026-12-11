@@ -189,6 +189,13 @@ def _parse_case(raw: Any, source: str, where: str) -> GoldenCase:
     case = _mapping(raw, source, where)
     _require_keys(case, _CASE_KEYS, _OPTIONAL_CASE_KEYS, source, where)
     case_id = _text(case["id"], source, f"{where}.id")
+    # Scoring names each record "<case id>/<trade id>" and the generated part's "generated/...",
+    # so a case called "generated", or with a "/" in its id, could share a name with another
+    # record and the two would be scored as one.
+    if case_id == "generated" or "/" in case_id:
+        raise GoldenSetError(
+            source, f"{where}.id {case_id!r} is not allowed: no '/', and 'generated' is taken"
+        )
     where = f"{where} ({case_id})"
 
     kind_text = _text(case["kind"], source, f"{where}.kind")
