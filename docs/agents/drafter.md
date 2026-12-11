@@ -14,7 +14,23 @@ doesn't import `domain.controls` or `storage`, so it has no way to act on its ow
 
 **The action fits the cause.** [`domain/resolution_policy.py`](../../src/settlement/domain/resolution_policy.py)
 lists which actions each root cause allows. ESCALATE is always allowed. Anything else is
-rejected, so the drafter can't suggest cancelling and rebooking a trade over a date mismatch.
+rejected, so the drafter can't suggest cancelling a trade over a missing confirmation.
+
+Below a classifier confidence of 0.6 (`ESCALATE_BELOW`), ESCALATE is the *only* action
+allowed. If the classifier isn't sure what's wrong, the drafter can't be sure of the fix, and
+that's a code rule, not a line in the prompt. SE-25's supervisor uses the same constant.
+
+| Root cause | Allowed (besides ESCALATE) |
+|---|---|
+| SSI_MISMATCH | AMEND_SSI, REINSTRUCT, CHASE_COUNTERPARTY |
+| STATIC_DATA | AMEND_SSI |
+| QUANTITY_BREAK, PRICE_BREAK | CHASE_COUNTERPARTY, CANCEL_AND_REBOOK |
+| DATE_MISMATCH | CHASE_COUNTERPARTY (their date), REINSTRUCT (our instruction), CANCEL_AND_REBOOK (our booking) |
+| MISSING_CONFIRMATION | CHASE_COUNTERPARTY |
+| UNMATCHED_INSTRUCTION | REINSTRUCT, CHASE_COUNTERPARTY |
+| DUPLICATE_BOOKING | CANCEL: the extra booking goes, nothing is rebooked |
+| FUNDING_SHORTFALL | nothing: a person decides |
+| CORPORATE_ACTION | CANCEL_AND_REBOOK |
 
 **The model never types a fact.** It writes templates such as
 `We booked {quantity.ours} shares; your statement shows {quantity.theirs}.` and code fills in
@@ -25,11 +41,23 @@ the values from the break. The answer is rejected if it:
 - has a broken placeholder
 
 A rejected answer gets one re-ask saying exactly what was wrong, then `InvalidAgentOutput`.
-So every number, identifier and date in a proposal comes from the break: "unsupported
-claims fail" is a rule code checks, not one a reviewer has to spot.
+So every fact containing a digit (quantities, prices, amounts, dates, trade ids, ISINs) comes
+from the break: for those, "unsupported claims fail" is a rule code checks, not one a reviewer
+has to spot.
+
+**Not covered yet: facts with no digits.** A made-up BIC like `DEUTDEFF` or a counterparty
+name passes the digit check, and for an SSI break that is exactly what the email would
+mention. Until there's a check for those, the approver has to read them against the break.
 
 Placeholders available on every break: `{field.ours}` and `{field.theirs}` for each evidence
 field, plus `{trade_id}`, `{isin}` and `{intended_settlement_date}`.
+
+## One id per proposal
+
+`to_resolution(brk, result, resolution_id=...)` takes the id from the caller. A break can be
+drafted again after a rejection, so an id built from the break (`R-<break_id>`) would give two
+proposals the same name. SE-24's node makes a fresh id each time; `break_id` ties them all to
+the break.
 
 ## Where the email goes
 
