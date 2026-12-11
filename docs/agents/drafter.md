@@ -40,25 +40,35 @@ the drafter could propose rebooking a correct trade over a mistake on the counte
 side. When SE-21's investigator can say whose side is wrong, the policy takes that as an
 input and the other actions come back.
 
-**The model never types a fact.** It writes templates such as
-`We booked {quantity.ours} shares; your statement shows {quantity.theirs}.` and code fills in
-the values from the break. The answer is rejected if it:
+**Code writes the facts; the model writes the words around them.** For every field the
+proposal cites, code puts a line above the rationale and above the email, taken straight
+from the break:
 
-- uses a placeholder for a field the break doesn't have, such as `{price.ours}` on a quantity break
+```
+quantity: ours 1000, theirs 900      (in the rationale, for our operator)
+quantity: ours 1000, yours 900       (in the email to the counterparty)
+```
+
+The model never writes either side's value, so it can't credit our quantity to them or
+theirs to us. Every number would still be real, but the sentence would say the opposite of
+the evidence. The model writes only what the difference means and what to do about it, and
+it can name the trade with `{trade_id}`, `{isin}` and `{intended_settlement_date}`, which code
+fills in. The answer is rejected if it:
+
+- writes a side's value as a placeholder, such as `{quantity.ours}`
+- uses a placeholder the break doesn't have
 - has any digit outside a placeholder, such as `900` typed directly
 - has a broken placeholder
 
 A rejected answer gets one re-ask saying exactly what was wrong, then `InvalidAgentOutput`.
 So every fact containing a digit (quantities, prices, amounts, dates, trade ids, ISINs) comes
-from the break: for those, "unsupported claims fail" is a rule code checks, not one a reviewer
-has to spot.
+from the break, next to the side it belongs to: for those, "unsupported claims fail" is a
+rule code checks, not one a reviewer has to spot.
 
-**Not covered yet: facts with no digits.** A made-up BIC like `DEUTDEFF` or a counterparty
-name passes the digit check, and for an SSI break that is exactly what the email would
-mention. Until there's a check for those, the approver has to read them against the break.
-
-Placeholders available on every break: `{field.ours}` and `{field.theirs}` for each evidence
-field, plus `{trade_id}`, `{isin}` and `{intended_settlement_date}`.
+**Not covered yet: claims with no digits.** A made-up BIC like `DEUTDEFF`, a counterparty
+name, or a sentence like "your quantity is too low" passes every check. For an SSI break a
+BIC is exactly what the email would mention. Until there's a check for those, the approver
+has to read the model's words against the facts above them.
 
 ## One id per proposal
 

@@ -18,6 +18,7 @@ from settlement.agents.drafter import (
     Proposal,
     describe_for_drafter,
     draft,
+    facts,
     load_drafter_prompt,
     parse_proposal,
     placeholders,
@@ -121,10 +122,9 @@ def answer(**overrides: Any) -> dict[str, Any]:
     data: dict[str, Any] = {
         "action": "ESCALATE",
         "evidence_fields": ["quantity"],
-        "rationale": "We hold {quantity.ours} shares and they hold {quantity.theirs}.",
+        "rationale": "We can't tell whose quantity is wrong, so a person should decide.",
         "query_subject": "Quantity on trade {trade_id}",
-        "query_body": "We booked {quantity.ours} shares of {isin}; your statement shows "
-        "{quantity.theirs}. Please confirm the correct quantity.",
+        "query_body": "Please confirm the correct quantity for trade {trade_id} in {isin}.",
     }
     return data | overrides
 
@@ -161,10 +161,10 @@ def test_schema_requires_every_field_and_nothing_extra() -> None:
     assert SCHEMA["additionalProperties"] is False
 
 
-def test_a_break_offers_its_evidence_and_a_few_fixed_placeholders() -> None:
+def test_the_model_may_only_name_the_trade_never_a_side() -> None:
+    """No {quantity.ours}: the model can't credit our value to them, because it never writes
+    either side's value. Code does, in facts()."""
     assert placeholders(BREAK) == {
-        "quantity.ours": "1000",
-        "quantity.theirs": "900",
         "trade_id": "T-1",
         "isin": "US0378331005",
         "intended_settlement_date": "2026-12-01",
@@ -176,9 +176,21 @@ def test_a_custodian_line_with_no_booking_still_has_a_trade_id() -> None:
 
 
 def test_render_fills_in_the_real_values() -> None:
-    text = render("{quantity.ours} vs {quantity.theirs}", placeholders(BREAK), "rationale")
+    text = render("Trade {trade_id} in {isin}", placeholders(BREAK), "rationale")
 
-    assert text == "1000 vs 900"
+    assert text == "Trade T-1 in US0378331005"
+
+
+def test_code_writes_each_sides_value_next_to_the_right_side() -> None:
+    assert facts(BREAK, ("quantity",), "theirs") == "quantity: ours 1000, theirs 900"
+    assert facts(BREAK, ("quantity",), "yours") == "quantity: ours 1000, yours 900"
+
+
+def test_writing_one_sides_value_is_rejected() -> None:
+    """The finding: {quantity.theirs} where we mean ours. Every value is real, but the
+    sentence credits it to the wrong side. So the model may not write side values at all."""
+    with pytest.raises(ValueError, match=r"uses \{quantity\.theirs\}; don't write either side"):
+        render("We booked {quantity.theirs} shares.", placeholders(BREAK), "query_body")
 
 
 def test_a_number_typed_by_the_model_is_an_unsupported_claim() -> None:
@@ -186,25 +198,28 @@ def test_a_number_typed_by_the_model_is_an_unsupported_claim() -> None:
         render("They hold 900 shares.", placeholders(BREAK), "rationale")
 
 
-def test_a_placeholder_for_a_field_the_break_lacks_is_rejected() -> None:
-    with pytest.raises(ValueError, match=r"uses \{price\.ours\}, which this break doesn't have"):
-        render("Our price was {price.ours}.", placeholders(BREAK), "query_body")
+def test_a_placeholder_the_break_lacks_is_rejected() -> None:
+    with pytest.raises(ValueError, match=r"uses \{account\}, which this break doesn't have"):
+        render("Our account is {account}.", placeholders(BREAK), "query_body")
 
 
 def test_a_malformed_placeholder_is_rejected() -> None:
     with pytest.raises(ValueError, match="malformed placeholder"):
-        render("We hold {quantity.ours shares.", placeholders(BREAK), "rationale")
+        render("Trade {trade_id is late.", placeholders(BREAK), "rationale")
 
 
 def test_a_good_answer_becomes_a_proposal_with_values_filled_in() -> None:
     proposal = parse()
 
     assert proposal.action == ResolutionAction.ESCALATE
-    assert proposal.rationale == "We hold 1000 shares and they hold 900."
+    assert proposal.rationale == (
+        "quantity: ours 1000, theirs 900\n\n"
+        "We can't tell whose quantity is wrong, so a person should decide."
+    )
     assert proposal.query == DraftQuery(
         subject="Quantity on trade T-1",
-        body="We booked 1000 shares of US0378331005; your statement shows 900. "
-        "Please confirm the correct quantity.",
+        body="quantity: ours 1000, yours 900\n\n"
+        "Please confirm the correct quantity for trade T-1 in US0378331005.",
     )
 
 
@@ -283,7 +298,8 @@ def test_a_chase_carries_its_email_with_values_filled_in() -> None:
     assert proposal.action == ResolutionAction.CHASE_COUNTERPARTY
     assert proposal.query == DraftQuery(
         subject="Trade T-1",
-        body="Your statement shows trade T-1 in US0378331005. We have no matching booking. "
+        body="trade: ours missing, yours present\n\n"
+        "Your statement shows trade T-1 in US0378331005. We have no matching booking. "
         "Please confirm the trade details.",
     )
 
@@ -310,7 +326,7 @@ def test_draft_sends_the_break_the_classification_and_the_placeholders() -> None
     assert request.schema == SCHEMA
     assert sent["classification"]["root_cause"] == "QUANTITY_BREAK"
     assert sent["allowed_actions"] == ["ESCALATE"]  # whose quantity is wrong is unknown
-    assert "{quantity.theirs}" in sent["placeholders"]
+    assert sent["placeholders"] == ["{intended_settlement_date}", "{isin}", "{trade_id}"]
     assert request.messages[0].text == describe_for_drafter(BREAK, CLASSIFIED)
     assert result.output.action == ResolutionAction.ESCALATE
 
@@ -350,7 +366,8 @@ def test_done_when_every_proposal_traces_to_break_evidence() -> None:
     assert set(proposal.evidence_fields) <= {item.field for item in BREAK.evidence}
     assert proposal.query is not None
     texts = [proposal.rationale, proposal.query.subject, proposal.query.body]
-    values = set(placeholders(BREAK).values())
+    evidence = {value for item in BREAK.evidence for value in (item.ours, item.theirs)}
+    values = set(placeholders(BREAK).values()) | evidence
     stated = {
         word.strip(".;,")
         for text in texts
@@ -370,7 +387,7 @@ def test_the_resolution_waits_for_a_person() -> None:
     assert resolution.approved_by is None
     assert resolution.proposed_by == "drafter/v1"  # so SE-14 makes someone else approve it
     assert resolution.break_id == "B-QUANTITY_BREAK-T-1"
-    assert resolution.rationale == "We hold 1000 shares and they hold 900."
+    assert resolution.rationale.startswith("quantity: ours 1000, theirs 900\n\n")
 
 
 def test_drafting_a_break_again_gives_a_new_resolution_id() -> None:
