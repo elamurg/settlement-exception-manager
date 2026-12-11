@@ -109,16 +109,50 @@ def test_markdown_report_says_what_was_run(config: RunConfig) -> None:
     assert "| `split` | CORPORATE_ACTION | T-1 broken: CORPORATE_ACTION |" in text
 
 
-def test_reports_are_named_by_time_and_config(config: RunConfig, tmp_path: Path) -> None:
+def test_reports_are_named_by_time_config_and_run_id(config: RunConfig, tmp_path: Path) -> None:
     result = run(config, run_at=RUN_AT, commit="abc1234")
 
-    markdown, data = write_reports(result, tmp_path / "reports")
+    markdown, data = write_reports(result, tmp_path / "reports", run_id="r1")
 
-    assert markdown.name == "2026-11-03T1015Z-test-run.md"
-    assert data.name == "2026-11-03T1015Z-test-run.json"
+    assert markdown.name == "2026-11-03T101500Z-test-run-r1.md"
+    assert data.name == "2026-11-03T101500Z-test-run-r1.json"
     loaded = json.loads(data.read_text(encoding="utf-8"))
     assert loaded["commit"] == "abc1234"
     assert loaded["cases"][1]["passed"] is False
+
+
+def test_both_files_of_a_pair_carry_the_same_run_id(config: RunConfig, tmp_path: Path) -> None:
+    """So a Markdown report can always be matched to its JSON, and a mixed pair is spotted."""
+    result = run(config, run_at=RUN_AT, commit="abc1234")
+
+    markdown, data = write_reports(result, tmp_path, run_id="r1")
+
+    assert "| Run id | `r1` |" in markdown.read_text(encoding="utf-8")
+    assert json.loads(data.read_text(encoding="utf-8"))["run_id"] == "r1"
+
+
+def test_two_runs_in_the_same_second_keep_both_reports(config: RunConfig, tmp_path: Path) -> None:
+    """Same name, same time, same folder: the second run must not replace the first."""
+    result = run(config, run_at=RUN_AT, commit="abc1234")
+
+    reports = tmp_path / "reports"
+
+    first = write_reports(result, reports)
+    second = write_reports(result, reports)
+
+    assert set(first).isdisjoint(second)
+    assert len(list(reports.iterdir())) == 4
+
+
+def test_a_report_is_never_overwritten(config: RunConfig, tmp_path: Path) -> None:
+    result = run(config, run_at=RUN_AT, commit="abc1234")
+    markdown, _ = write_reports(result, tmp_path, run_id="r1")
+    before = markdown.read_text(encoding="utf-8")
+
+    with pytest.raises(FileExistsError):
+        write_reports(result, tmp_path, run_id="r1")
+
+    assert markdown.read_text(encoding="utf-8") == before
 
 
 def test_commit_is_recorded() -> None:

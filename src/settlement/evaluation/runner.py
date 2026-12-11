@@ -5,15 +5,17 @@ Run it with: python -m settlement.evaluation.runner --name deterministic
 Add the break classifier (SE-20) with --classifier v1. That calls the Claude API and costs
 money, so --limit N classifies only the first N records with breaks: a cheap sample.
 
-Each run writes <time>-<name>.md for people and <time>-<name>.json for comparing runs, into
-reports/ (ignored by git). The recorded baseline is a run written to docs/evaluation/ on
-purpose, so it's committed: every later change is judged against it.
+Each run writes <time>-<name>-<run id>.md for people and the matching .json for comparing
+runs, into reports/ (ignored by git). The run id is random, so two runs in the same second
+never share files, and a report is never overwritten. The recorded baseline is a run written
+to docs/evaluation/ on purpose, so it's committed: every later change is judged against it.
 """
 
 import argparse
 import json
 import subprocess
 import tempfile
+import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, time
@@ -166,7 +168,7 @@ def _git(*args: str) -> str:
 # Reports
 
 
-def format_markdown(result: RunResult) -> str:
+def format_markdown(result: RunResult, run_id: str | None = None) -> str:
     config = result.config
     passed_count = sum(case.passed for case in result.case_results)
     lines = [
@@ -175,6 +177,7 @@ def format_markdown(result: RunResult) -> str:
         "| Setting | Value |",
         "|---|---|",
         f"| Run at | {result.run_at:%Y-%m-%d %H:%M} UTC |",
+        *([f"| Run id | `{run_id}` |"] if run_id else []),
         f"| Commit | `{result.commit}` |",
         f"| Golden set | {result.golden_version} ({config.golden}) |",
         f"| Generated part | {result.trades} trades, seed {result.seed}, "
@@ -276,10 +279,11 @@ def _accuracy_cells(accuracy: TypeAccuracy | None) -> list[str]:
     return [_ratio(accuracy.precision), _ratio(accuracy.recall)]
 
 
-def to_json(result: RunResult) -> dict[str, Any]:
+def to_json(result: RunResult, run_id: str | None = None) -> dict[str, Any]:
     config = result.config
     return {
         "name": config.name,
+        "run_id": run_id,
         "run_at": result.run_at.isoformat(),
         "commit": result.commit,
         "golden": {"version": result.golden_version, "path": str(config.golden)},
@@ -328,12 +332,21 @@ def _classifier_json(scores: ClassifierScores | None) -> dict[str, Any] | None:
     }
 
 
-def write_reports(result: RunResult, out_dir: Path) -> tuple[Path, Path]:
+def write_reports(result: RunResult, out_dir: Path, run_id: str | None = None) -> tuple[Path, Path]:
+    """Write the Markdown and JSON report for one run, under a name no other run shares.
+
+    The run id (random unless given) goes in the file names and inside both files, so a pair
+    can be matched up and two runs started in the same second never write the same files.
+    Files are opened with "x", which fails rather than replace one that already exists: a
+    report may record paid model calls, and nothing should silently overwrite it."""
+    run_id = run_id or uuid.uuid4().hex[:8]
     out_dir.mkdir(parents=True, exist_ok=True)
-    stem = f"{result.run_at:%Y-%m-%dT%H%MZ}-{result.config.name}"
+    stem = f"{result.run_at:%Y-%m-%dT%H%M%SZ}-{result.config.name}-{run_id}"
     markdown, data = out_dir / f"{stem}.md", out_dir / f"{stem}.json"
-    markdown.write_text(format_markdown(result), encoding="utf-8")
-    data.write_text(json.dumps(to_json(result), indent=2) + "\n", encoding="utf-8")
+    with markdown.open("x", encoding="utf-8") as file:
+        file.write(format_markdown(result, run_id))
+    with data.open("x", encoding="utf-8") as file:
+        file.write(json.dumps(to_json(result, run_id), indent=2) + "\n")
     return markdown, data
 
 
