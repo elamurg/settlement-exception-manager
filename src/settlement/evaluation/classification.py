@@ -35,13 +35,24 @@ class ClassifierSetup:
 
 
 @dataclass(frozen=True, slots=True)
+class ClassifierFailure:
+    """A break the classifier gave no answer for. The record says which case it came from:
+    two cases can raise breaks with the same id (B-QUANTITY_BREAK-T-1 in both stock-split/T-1
+    and reverse-split/T-1), so the id alone can't say which one failed."""
+
+    record: str
+    break_id: str
+    why: str
+
+
+@dataclass(frozen=True, slots=True)
 class ClassifierScores:
     prompt_version: str
     prompt_fingerprint: str
     limit: int | None
     records: int
     breaks: int
-    failed: tuple[tuple[str, str], ...]
+    failed: tuple[ClassifierFailure, ...]
     engine: Mapping[BreakType, TypeAccuracy]
     classifier: Mapping[BreakType, TypeAccuracy]
     cost: Decimal
@@ -83,7 +94,7 @@ def score_classifier(
     context = replace(setup.context, ledger=tally)
     engine_pairs: list[tuple[frozenset[BreakType], set[BreakType]]] = []
     classifier_pairs: list[tuple[frozenset[BreakType], set[BreakType]]] = []
-    failed: list[tuple[str, str]] = []
+    failed: list[ClassifierFailure] = []
     for record in chosen:
         right = expected.broken.get(record, frozenset())
         engine_says: set[BreakType] = set()
@@ -93,7 +104,7 @@ def score_classifier(
             try:
                 result = classify(brk, prompt=setup.prompt, context=context)
             except AgentError as e:
-                failed.append((brk.break_id, str(e)))
+                failed.append(ClassifierFailure(record, brk.break_id, str(e)))
                 continue
             classifier_says.add(result.output.root_cause)
         engine_pairs.append((right, engine_says))

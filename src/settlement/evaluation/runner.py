@@ -266,7 +266,7 @@ def _classifier_markdown(scores: ClassifierScores) -> list[str]:
         lines.append(f"| {break_type.value} | {' | '.join(cells)} |")
     if scores.failed:
         lines += ["", "### No answer", ""]
-        lines += [f"- `{break_id}`: {why}" for break_id, why in scores.failed]
+        lines += [f"- `{f.record}` (`{f.break_id}`): {f.why}" for f in scores.failed]
     return lines
 
 
@@ -320,7 +320,9 @@ def _classifier_json(scores: ClassifierScores | None) -> dict[str, Any] | None:
         "records": scores.records,
         "breaks": scores.breaks,
         "cost": str(scores.cost),  # a string, so the Decimal isn't rounded through a float
-        "failed": [{"break_id": break_id, "why": why} for break_id, why in scores.failed],
+        "failed": [
+            {"record": f.record, "break_id": f.break_id, "why": f.why} for f in scores.failed
+        ],
         "engine": _by_type_json(scores.engine),
         "classifier": _by_type_json(scores.classifier),
     }

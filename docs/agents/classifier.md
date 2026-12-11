@@ -23,6 +23,19 @@ The evidence, both sides and the settlement date, as JSON. Not the engine's `bre
 and not `break_id`, which contains it (`B-QUANTITY_BREAK-T-1`). Shown either, the model
 would copy it and the evaluation would score the engine twice.
 
+## Relabelling a break
+
+`classified(brk, result, event_id=..., at=...)` returns the relabelled break **and** a
+`BREAK_CLASSIFIED` audit event, the way `transition` in `domain/lifecycle.py` returns one. The
+event's `before` is the engine's type and `after` is the classifier's, with the actor
+`classifier/<prompt version>`. It is written even when the two agree: a confirmation is a
+decision too.
+
+`break_id` doesn't change, so a break can carry the id `B-QUANTITY_BREAK-T-1` and the type
+`CORPORATE_ACTION`. That's deliberate. The id is the break's identity: resolutions
+(`R-<break_id>`) and its audit history refer to it, and renaming it would cut the break off
+from both. Read the type from `break_type`, never from the id.
+
 ## Scoring a prompt
 
 ```bash
