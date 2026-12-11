@@ -1,5 +1,7 @@
-"""Tests for SE-21, the investigator: the static data change model, then gathering and linking."""
+"""Tests for SE-21, the investigator: the static data change model, gathering and linking,
+then the agent that explains the result."""
 
+import json
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -7,6 +9,17 @@ from typing import Any
 
 import pytest
 
+from settlement.agents.fake import FakeModelClient, reply
+from settlement.agents.investigator import (
+    Pattern,
+    investigate,
+    load_investigator_prompt,
+    parse_investigation,
+)
+from settlement.agents.ledger import InMemoryLedger
+from settlement.agents.pricing import parse_price_list
+from settlement.agents.prompts import Prompt
+from settlement.agents.runner import AgentContext
 from settlement.domain.errors import InvalidModel
 from settlement.domain.identifiers import ISIN, LEI
 from settlement.domain.investigation import gather, links
@@ -223,3 +236,121 @@ def test_ssi_history_is_the_counterpartys_oldest_first() -> None:
     related = gather(SSI_BREAK, todays_breaks=[], ssis=[new, other, old], changes=[])
 
     assert related.ssi_history == (old, new)
+
+
+# The investigator agent. The model is always FakeModelClient: no real calls, no cost.
+
+NOW = datetime(2026, 10, 6, 10, 0, tzinfo=UTC)
+PRICES = parse_price_list(
+    """
+version: "test"
+currency: "USD"
+models:
+  claude-opus-5-5: {input: "4.00", output: "20.00", cache_read: "0.20", cache_write: "5.00"}
+"""
+)
+PROMPT = Prompt(name="investigator", version="v1", text="Investigate the break.")
+OTHER_BREAK = make_break("B-2", trade=make_trade("T-2"))
+RELATED = gather(SSI_BREAK, todays_breaks=[OTHER_BREAK], ssis=[], changes=[CHANGE])
+
+
+def answer(**overrides: Any) -> str:
+    data: dict[str, Any] = {
+        "pattern": "STATIC_DATA_CHANGE",
+        "cited_change_ids": ["C-1"],
+        "cited_break_ids": [],
+        "explanation": "C-1 moved the BIC to COBADEFFXXX; their custodian still has DEUTDEFFXXX.",
+    }
+    return json.dumps(data | overrides)
+
+
+def context(client: FakeModelClient) -> AgentContext:
+    return AgentContext(client=client, ledger=InMemoryLedger(), prices=PRICES, clock=lambda: NOW)
+
+
+def test_done_when_the_investigation_links_the_break_to_the_change() -> None:
+    client = FakeModelClient(reply(answer()))
+
+    result = investigate(SSI_BREAK, RELATED, prompt=PROMPT, context=context(client))
+
+    assert result.output.pattern == Pattern.STATIC_DATA_CHANGE
+    assert result.output.cited_change_ids == ("C-1",)
+    assert result.output.linked_change_ids == ("C-1",)
+    assert result.prompt_version == "v1"
+
+
+def test_the_model_is_shown_the_records_and_which_change_is_linked() -> None:
+    client = FakeModelClient(reply(answer()))
+
+    investigate(SSI_BREAK, RELATED, prompt=PROMPT, context=context(client))
+
+    request = client.requests[0]
+    shown = json.loads(request.messages[0].text)
+    assert shown["recent_changes"][0]["change_id"] == "C-1"
+    assert shown["recent_changes"][0]["linked"] is True
+    assert [b["break_id"] for b in shown["other_breaks_today"]] == ["B-2"]
+    assert request.max_tokens == 16000
+
+
+def test_a_cited_change_it_was_not_shown_gets_a_re_ask() -> None:
+    client = FakeModelClient(reply(answer(cited_change_ids=["C-99"])), reply(answer()))
+
+    result = investigate(SSI_BREAK, RELATED, prompt=PROMPT, context=context(client))
+
+    assert "C-99" in client.requests[1].messages[-1].text
+    assert result.output.cited_change_ids == ("C-1",)
+
+
+def test_a_cited_break_it_was_not_shown_is_rejected() -> None:
+    data = json.loads(answer(pattern="COUNTERPARTY_WIDE", cited_break_ids=["B-99"]))
+    with pytest.raises(ValueError, match=r"breaks \['B-99'\]"):
+        parse_investigation(data, RELATED)
+
+
+def test_static_data_change_needs_a_linked_change() -> None:
+    """The model can't blame a change that code didn't link."""
+    unlinked = gather(
+        SSI_BREAK, todays_breaks=[], ssis=[], changes=[replace(CHANGE, currency="USD")]
+    )
+    data = json.loads(answer(cited_change_ids=[]))
+    with pytest.raises(ValueError, match=r"can't be STATIC_DATA_CHANGE"):
+        parse_investigation(data, unlinked)
+
+
+def test_static_data_change_must_cite_the_linked_change() -> None:
+    data = json.loads(answer(cited_change_ids=[]))
+    with pytest.raises(ValueError, match=r"must cite a linked change"):
+        parse_investigation(data, RELATED)
+
+
+def test_counterparty_wide_needs_a_cited_break() -> None:
+    data = json.loads(answer(pattern="COUNTERPARTY_WIDE", cited_change_ids=[]))
+    with pytest.raises(ValueError, match=r"at least one of the other breaks"):
+        parse_investigation(data, RELATED)
+
+
+def test_this_trade_only_is_rejected_when_a_change_is_linked() -> None:
+    data = json.loads(answer(pattern="THIS_TRADE_ONLY", cited_change_ids=[]))
+    with pytest.raises(ValueError, match=r"isn't THIS_TRADE_ONLY"):
+        parse_investigation(data, RELATED)
+
+
+def test_unclear_is_always_allowed() -> None:
+    data = json.loads(answer(pattern="UNCLEAR", cited_change_ids=[]))
+    assert parse_investigation(data, RELATED).pattern == Pattern.UNCLEAR
+
+
+def test_an_unknown_pattern_is_rejected() -> None:
+    with pytest.raises(ValueError, match=r"pattern must be one of"):
+        parse_investigation(json.loads(answer(pattern="BAD_LUCK")), RELATED)
+
+
+def test_a_repeated_id_is_rejected() -> None:
+    with pytest.raises(ValueError, match=r"must not repeat"):
+        parse_investigation(json.loads(answer(cited_change_ids=["C-1", "C-1"])), RELATED)
+
+
+def test_prompt_v1_loads_and_names_every_pattern() -> None:
+    prompt = load_investigator_prompt("v1")
+    for pattern in Pattern:
+        assert pattern.value in prompt.text
