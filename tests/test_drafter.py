@@ -2,6 +2,7 @@
 
 import ast
 import json
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -118,7 +119,7 @@ def context(client: FakeModelClient, ledger: InMemoryLedger | None = None) -> Ag
 
 
 def parse(**overrides: Any) -> Proposal:
-    return parse_proposal(answer(**overrides), BREAK, BreakType.QUANTITY_BREAK)
+    return parse_proposal(answer(**overrides), BREAK, CLASSIFIED)
 
 
 def test_schema_allows_exactly_the_fixed_actions() -> None:
@@ -190,6 +191,25 @@ def test_a_good_answer_becomes_a_proposal_with_values_filled_in() -> None:
 def test_an_action_the_policy_forbids_for_this_cause_is_rejected() -> None:
     with pytest.raises(ValueError, match="REINSTRUCT is not allowed for a QUANTITY_BREAK break"):
         parse(action="REINSTRUCT")
+
+
+def test_below_the_confidence_threshold_only_escalate_is_accepted() -> None:
+    """'Escalate when unsure' is a code rule, not a line in the prompt."""
+    unsure = replace(CLASSIFIED, confidence=Decimal("0.5"))
+
+    with pytest.raises(ValueError, match="confidence 0.5 is below 0.6, so only ESCALATE"):
+        parse_proposal(answer(), BREAK, unsure)
+    escalated = parse_proposal(answer(action="ESCALATE"), BREAK, unsure)
+
+    assert escalated.action == ResolutionAction.ESCALATE
+
+
+def test_the_model_is_told_when_only_escalate_is_allowed() -> None:
+    unsure = replace(CLASSIFIED, confidence=Decimal("0.5"))
+
+    sent = json.loads(describe_for_drafter(BREAK, unsure))
+
+    assert sent["allowed_actions"] == ["ESCALATE"]
 
 
 def test_an_action_outside_the_fixed_set_is_rejected() -> None:
@@ -283,13 +303,27 @@ def test_the_resolution_waits_for_a_person() -> None:
     client = FakeModelClient(reply(json.dumps(answer())))
     result = draft(BREAK, CLASSIFIED, prompt=PROMPT, context=context(client))
 
-    resolution = to_resolution(BREAK, result)
+    resolution = to_resolution(BREAK, result, resolution_id="R-1")
 
     assert resolution.status == ResolutionStatus.PROPOSED
     assert resolution.approved_by is None
     assert resolution.proposed_by == "drafter/v1"  # so SE-14 makes someone else approve it
     assert resolution.break_id == "B-QUANTITY_BREAK-T-1"
     assert resolution.rationale == "We hold 1000 shares and they hold 900."
+
+
+def test_drafting_a_break_again_gives_a_new_resolution_id() -> None:
+    """After a rejection the same break is drafted again; each proposal keeps its own id."""
+    client = FakeModelClient(reply(json.dumps(answer())), reply(json.dumps(answer())))
+    first = draft(BREAK, CLASSIFIED, prompt=PROMPT, context=context(client))
+    second = draft(BREAK, CLASSIFIED, prompt=PROMPT, context=context(client))
+
+    ids = {
+        to_resolution(BREAK, first, resolution_id="R-1").resolution_id,
+        to_resolution(BREAK, second, resolution_id="R-2").resolution_id,
+    }
+
+    assert ids == {"R-1", "R-2"}
 
 
 def test_the_drafter_cannot_reach_anything_that_applies_a_fix() -> None:

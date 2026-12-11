@@ -1,11 +1,16 @@
-"""Resolution drafter: a classified break in, a proposed action and a counterparty
+"""Resolution drafter (SE-22): a classified break in, a proposed action and a counterparty
 query out. It proposes. It never applies: approving is a person's job.
-Two rules make every proposal trace to the break:
-- the action must be one the policy allows for the root cause (domain/resolution_policy.py),
-- the model never types a fact. It writes templates with placeholders such as {quantity.ours},
-and code fills them in from the break. A placeholder for a field the break doesnt have or any
-digit outside a placeholder, is an unsupported claim, the answer is rejected,
-the runner re-asks once, then gives up."""
+
+Code checks every answer:
+- the action must be one the policy allows for the root cause and the classifier's
+  confidence (domain/resolution_policy.py);
+- cited evidence fields must be the break's own;
+- numbers, ids and dates come from the break: the model writes placeholders such as
+  {quantity.ours} and code fills them in. A placeholder the break doesn't have, or any digit
+  outside a placeholder, is rejected; the runner re-asks once, then gives up.
+
+Not covered yet: facts with no digits, such as a BIC (DEUTDEFF) or a counterparty name.
+See docs/agents/drafter.md."""
 
 import json
 import re
@@ -19,13 +24,12 @@ from settlement.agents.runner import AgentContext, AgentResult, AgentSpec, run_a
 from settlement.domain.errors import InvalidModel
 from settlement.domain.models import (
     Break,
-    BreakType,
     Resolution,
     ResolutionAction,
     require_text,
     require_type,
 )
-from settlement.domain.resolution_policy import allowed_actions
+from settlement.domain.resolution_policy import ESCALATE_BELOW, allowed_actions
 
 DRAFTER = "drafter"
 PROMPTS = Path("prompts")
@@ -130,15 +134,21 @@ def render(template: str, values: dict[str, str], where: str) -> str:
     return _PLACEHOLDER.sub(fill, template)
 
 
-def parse_proposal(data: dict[str, Any], brk: Break, root_cause: BreakType) -> Proposal:
+def parse_proposal(data: dict[str, Any], brk: Break, classification: Classification) -> Proposal:
     """The model's JSON as a Proposal. A ValueError's message goes back to the model in the
     re-ask, so each one says exactly what was wrong."""
     raw_action = data.get("action")
     if raw_action not in [a.value for a in ResolutionAction]:
         raise ValueError(f"action must be one of the fixed actions, got {raw_action!r}")
     action = ResolutionAction(raw_action)
-    allowed = allowed_actions(root_cause)
+    root_cause, confidence = classification.root_cause, classification.confidence
+    allowed = allowed_actions(root_cause, confidence)
     if action not in allowed:
+        if confidence < ESCALATE_BELOW:
+            raise ValueError(
+                f"the classification's confidence {confidence} is below {ESCALATE_BELOW}, "
+                f"so only ESCALATE is allowed"
+            )
         raise ValueError(
             f"{action.value} is not allowed for a {root_cause.value} break; "
             f"choose from {sorted(a.value for a in allowed)}"
@@ -190,17 +200,19 @@ def describe_for_drafter(brk: Break, classification: Classification) -> str:
             "confidence": str(classification.confidence),
             "explanation": classification.explanation,
         },
-        "allowed_actions": sorted(a.value for a in allowed_actions(classification.root_cause)),
+        "allowed_actions": sorted(
+            a.value for a in allowed_actions(classification.root_cause, classification.confidence)
+        ),
         "placeholders": sorted("{" + key + "}" for key in placeholders(brk)),
     }
     return json.dumps(data, indent=2)
 
 
-def drafter_spec(brk: Break, root_cause: BreakType, prompt: Prompt) -> AgentSpec[Proposal]:
-    """A spec for this one break: the checks need the break and its root cause."""
+def drafter_spec(brk: Break, classification: Classification, prompt: Prompt) -> AgentSpec[Proposal]:
+    """A spec for this one break: the checks need the break and its classification."""
 
     def parse(data: dict[str, Any]) -> Proposal:
-        return parse_proposal(data, brk, root_cause)
+        return parse_proposal(data, brk, classification)
 
     return AgentSpec(name=DRAFTER, prompt=prompt, schema=SCHEMA, parse=parse)
 
@@ -211,18 +223,22 @@ def draft(
     """Propose a resolution for one classified break. Raises an AgentError subclass if no answer
     comes back. Nothing is applied: the result is data for a person to judge."""
     return run_agent(
-        drafter_spec(brk, classification.root_cause, prompt),
+        drafter_spec(brk, classification, prompt),
         describe_for_drafter(brk, classification),
         subject=brk.break_id,
         context=context,
     )
 
 
-def to_resolution(brk: Break, result: AgentResult[Proposal]) -> Resolution:
+def to_resolution(brk: Break, result: AgentResult[Proposal], *, resolution_id: str) -> Resolution:
     """The proposal as a Resolution waiting for a human decision. Status is always PROPOSED,
-    and the proposer is the drafter, so SE-14's maker-checker makes a person approve it"""
+    and the proposer is the drafter, so SE-14's maker-checker makes a person approve it.
+
+    The caller supplies resolution_id, the way classified() takes an event_id: a break can be
+    drafted again after a rejection, and each proposal needs its own id for the audit trail
+    and SE-29. break_id is what ties them all to the break."""
     return Resolution(
-        resolution_id=f"R-{brk.break_id}",
+        resolution_id=resolution_id,
         break_id=brk.break_id,
         action=result.output.action,
         rationale=result.output.rationale,
