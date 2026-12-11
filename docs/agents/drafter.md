@@ -24,13 +24,21 @@ that's a code rule, not a line in the prompt. SE-25's supervisor uses the same c
 |---|---|
 | SSI_MISMATCH | AMEND_SSI, REINSTRUCT, CHASE_COUNTERPARTY |
 | STATIC_DATA | AMEND_SSI |
-| QUANTITY_BREAK, PRICE_BREAK | CHASE_COUNTERPARTY, CANCEL_AND_REBOOK |
-| DATE_MISMATCH | CHASE_COUNTERPARTY (their date), REINSTRUCT (our instruction), CANCEL_AND_REBOOK (our booking) |
+| QUANTITY_BREAK, PRICE_BREAK, DATE_MISMATCH | nothing yet: see "Whose side is wrong" below |
 | MISSING_CONFIRMATION | CHASE_COUNTERPARTY |
 | UNMATCHED_INSTRUCTION | REINSTRUCT, CHASE_COUNTERPARTY |
 | DUPLICATE_BOOKING | CANCEL: the extra booking goes, nothing is rebooked |
 | FUNDING_SHORTFALL | nothing: a person decides |
 | CORPORATE_ACTION | CANCEL_AND_REBOOK |
+
+**Whose side is wrong.** For a quantity, price or date break, the right fix depends on which
+side made the mistake. If theirs is wrong, we chase them. If our instruction is wrong, we
+reinstruct. If our booking is wrong, we cancel and rebook. A `Break` only says that the two
+sides differ, not which one is wrong, and nothing in the system can tell yet. So for these
+three causes ESCALATE is the only action allowed, however sure the classifier is. Otherwise
+the drafter could propose rebooking a correct trade over a mistake on the counterparty's
+side. When SE-21's investigator can say whose side is wrong, the policy takes that as an
+input and the other actions come back.
 
 **The model never types a fact.** It writes templates such as
 `We booked {quantity.ours} shares; your statement shows {quantity.theirs}.` and code fills in

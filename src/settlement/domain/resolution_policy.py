@@ -24,17 +24,13 @@ ALLOWED_ACTIONS: Mapping[BreakType, frozenset[ResolutionAction]] = MappingProxyT
             {_A.AMEND_SSI, _A.REINSTRUCT, _A.CHASE_COUNTERPARTY, _A.ESCALATE}
         ),
         BreakType.STATIC_DATA: frozenset({_A.AMEND_SSI, _A.ESCALATE}),
-        BreakType.QUANTITY_BREAK: frozenset(
-            {_A.CHASE_COUNTERPARTY, _A.CANCEL_AND_REBOOK, _A.ESCALATE}
-        ),
-        BreakType.PRICE_BREAK: frozenset(
-            {_A.CHASE_COUNTERPARTY, _A.CANCEL_AND_REBOOK, _A.ESCALATE}
-        ),
-        # Whose date is wrong decides it: theirs, chase; our instruction, reinstruct;
-        # our booking, cancel and rebook.
-        BreakType.DATE_MISMATCH: frozenset(
-            {_A.CHASE_COUNTERPARTY, _A.REINSTRUCT, _A.CANCEL_AND_REBOOK, _A.ESCALATE}
-        ),
+        # For these three, whose side is wrong decides the fix: theirs, chase; our
+        # instruction, reinstruct; our booking, cancel and rebook. A break only says the two
+        # sides differ, not which one is wrong, so for now a person decides. When SE-21's
+        # investigator can say whose side is wrong, the other actions come back, keyed on that.
+        BreakType.QUANTITY_BREAK: frozenset({_A.ESCALATE}),
+        BreakType.PRICE_BREAK: frozenset({_A.ESCALATE}),
+        BreakType.DATE_MISMATCH: frozenset({_A.ESCALATE}),
         BreakType.MISSING_CONFIRMATION: frozenset({_A.CHASE_COUNTERPARTY, _A.ESCALATE}),
         BreakType.UNMATCHED_INSTRUCTION: frozenset(
             {_A.REINSTRUCT, _A.CHASE_COUNTERPARTY, _A.ESCALATE}

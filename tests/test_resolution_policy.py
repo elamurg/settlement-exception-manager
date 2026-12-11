@@ -26,8 +26,16 @@ def test_a_duplicate_is_cancelled_not_rebooked() -> None:
     assert allowed_actions(BreakType.DUPLICATE_BOOKING, SURE) == frozenset({A.CANCEL, A.ESCALATE})
 
 
-def test_a_date_mismatch_on_our_booking_can_be_cancelled_and_rebooked() -> None:
-    assert A.CANCEL_AND_REBOOK in allowed_actions(BreakType.DATE_MISMATCH, SURE)
+@pytest.mark.parametrize(
+    "break_type",
+    [BreakType.DATE_MISMATCH, BreakType.QUANTITY_BREAK, BreakType.PRICE_BREAK],
+)
+def test_when_the_fix_depends_on_whose_side_is_wrong_a_person_decides(
+    break_type: BreakType,
+) -> None:
+    """Chasing assumes their side is wrong, rebooking assumes ours. Nothing tells us which
+    yet, so even a sure classification only allows ESCALATE."""
+    assert allowed_actions(break_type, SURE) == frozenset({A.ESCALATE})
 
 
 def test_an_ssi_mismatch_can_be_reinstructed() -> None:
@@ -46,5 +54,5 @@ def test_below_the_threshold_only_escalate_is_allowed(break_type: BreakType) -> 
 def test_at_the_threshold_the_normal_policy_applies() -> None:
     """'Below' means below: exactly 0.6 is sure enough."""
     assert ESCALATE_BELOW == Decimal("0.6")
-    expected = ALLOWED_ACTIONS[BreakType.QUANTITY_BREAK]
-    assert allowed_actions(BreakType.QUANTITY_BREAK, ESCALATE_BELOW) == expected
+    expected = ALLOWED_ACTIONS[BreakType.SSI_MISMATCH]
+    assert allowed_actions(BreakType.SSI_MISMATCH, ESCALATE_BELOW) == expected

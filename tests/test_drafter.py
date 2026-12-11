@@ -98,16 +98,46 @@ CLASSIFIED = Classification(
     confidence=Decimal("0.9"),
     explanation="We booked 1000 shares; the custodian shows 900.",
 )
+# The custodian shows a trade we never booked. Chasing the counterparty is allowed here, so
+# the tests about CHASE_COUNTERPARTY use this break: on a quantity break only ESCALATE is.
+ORPHAN = Break(
+    break_id="B-UNMATCHED_INSTRUCTION-L-1",
+    break_type=BreakType.UNMATCHED_INSTRUCTION,
+    ours=None,
+    theirs=LINE,
+    evidence=(FieldDifference("trade", ours="missing", theirs="present"),),
+    intended_settlement_date=date(2026, 12, 1),
+    raised_at=NOW,
+)
+ORPHAN_CLASSIFIED = Classification(
+    root_cause=BreakType.UNMATCHED_INSTRUCTION,
+    evidence_fields=("trade",),
+    confidence=Decimal("0.9"),
+    explanation="The custodian shows a trade we have no booking for.",
+)
 
 
 def answer(**overrides: Any) -> dict[str, Any]:
     data: dict[str, Any] = {
-        "action": "CHASE_COUNTERPARTY",
+        "action": "ESCALATE",
         "evidence_fields": ["quantity"],
         "rationale": "We hold {quantity.ours} shares and they hold {quantity.theirs}.",
         "query_subject": "Quantity on trade {trade_id}",
         "query_body": "We booked {quantity.ours} shares of {isin}; your statement shows "
         "{quantity.theirs}. Please confirm the correct quantity.",
+    }
+    return data | overrides
+
+
+def chase(**overrides: Any) -> dict[str, Any]:
+    """A CHASE_COUNTERPARTY answer for ORPHAN."""
+    data: dict[str, Any] = {
+        "action": "CHASE_COUNTERPARTY",
+        "evidence_fields": ["trade"],
+        "rationale": "The custodian shows trade {trade_id}, which we have not booked.",
+        "query_subject": "Trade {trade_id}",
+        "query_body": "Your statement shows trade {trade_id} in {isin}. We have no matching "
+        "booking. Please confirm the trade details.",
     }
     return data | overrides
 
@@ -142,17 +172,7 @@ def test_a_break_offers_its_evidence_and_a_few_fixed_placeholders() -> None:
 
 
 def test_a_custodian_line_with_no_booking_still_has_a_trade_id() -> None:
-    orphan = Break(
-        break_id="B-UNMATCHED_INSTRUCTION-L-1",
-        break_type=BreakType.UNMATCHED_INSTRUCTION,
-        ours=None,
-        theirs=LINE,
-        evidence=(FieldDifference("trade", ours="missing", theirs="present"),),
-        intended_settlement_date=date(2026, 12, 1),
-        raised_at=NOW,
-    )
-
-    assert placeholders(orphan)["trade_id"] == "T-1"  # their reference
+    assert placeholders(ORPHAN)["trade_id"] == "T-1"  # their reference
 
 
 def test_render_fills_in_the_real_values() -> None:
@@ -179,7 +199,7 @@ def test_a_malformed_placeholder_is_rejected() -> None:
 def test_a_good_answer_becomes_a_proposal_with_values_filled_in() -> None:
     proposal = parse()
 
-    assert proposal.action == ResolutionAction.CHASE_COUNTERPARTY
+    assert proposal.action == ResolutionAction.ESCALATE
     assert proposal.rationale == "We hold 1000 shares and they hold 900."
     assert proposal.query == DraftQuery(
         subject="Quantity on trade T-1",
@@ -193,13 +213,43 @@ def test_an_action_the_policy_forbids_for_this_cause_is_rejected() -> None:
         parse(action="REINSTRUCT")
 
 
+def test_a_date_mismatch_is_not_rebooked_when_nobody_knows_whose_date_is_wrong() -> None:
+    """The break shows our date and theirs differ. If theirs is wrong, rebooking our trade
+    would break a correct booking, and nothing says which one is wrong, so code refuses."""
+    dates = replace(
+        BREAK,
+        break_id="B-DATE_MISMATCH-T-1",
+        break_type=BreakType.DATE_MISMATCH,
+        evidence=(
+            FieldDifference("intended_settlement_date", ours="2026-12-01", theirs="2026-12-02"),
+        ),
+    )
+    classified = replace(
+        CLASSIFIED,
+        root_cause=BreakType.DATE_MISMATCH,
+        evidence_fields=("intended_settlement_date",),
+    )
+    answer_ = answer(
+        action="CANCEL_AND_REBOOK",
+        evidence_fields=["intended_settlement_date"],
+        rationale="We settle on {intended_settlement_date.ours}, they on "
+        "{intended_settlement_date.theirs}.",
+        query_subject="",
+        query_body="",
+    )
+
+    with pytest.raises(ValueError, match=r"CANCEL_AND_REBOOK is not allowed .* \['ESCALATE'\]"):
+        parse_proposal(answer_, dates, classified)
+
+
 def test_below_the_confidence_threshold_only_escalate_is_accepted() -> None:
     """'Escalate when unsure' is a code rule, not a line in the prompt."""
-    unsure = replace(CLASSIFIED, confidence=Decimal("0.5"))
+    unsure = replace(ORPHAN_CLASSIFIED, confidence=Decimal("0.5"))
 
+    parse_proposal(chase(), ORPHAN, ORPHAN_CLASSIFIED)  # sure enough: chasing is fine
     with pytest.raises(ValueError, match="confidence 0.5 is below 0.6, so only ESCALATE"):
-        parse_proposal(answer(), BREAK, unsure)
-    escalated = parse_proposal(answer(action="ESCALATE"), BREAK, unsure)
+        parse_proposal(chase(), ORPHAN, unsure)
+    escalated = parse_proposal(chase(action="ESCALATE"), ORPHAN, unsure)
 
     assert escalated.action == ResolutionAction.ESCALATE
 
@@ -224,7 +274,18 @@ def test_citing_a_field_the_break_does_not_have_is_rejected() -> None:
 
 def test_chasing_the_counterparty_needs_a_query() -> None:
     with pytest.raises(InvalidModel, match="CHASE_COUNTERPARTY needs a query"):
-        parse(query_subject="", query_body="")
+        parse_proposal(chase(query_subject="", query_body=""), ORPHAN, ORPHAN_CLASSIFIED)
+
+
+def test_a_chase_carries_its_email_with_values_filled_in() -> None:
+    proposal = parse_proposal(chase(), ORPHAN, ORPHAN_CLASSIFIED)
+
+    assert proposal.action == ResolutionAction.CHASE_COUNTERPARTY
+    assert proposal.query == DraftQuery(
+        subject="Trade T-1",
+        body="Your statement shows trade T-1 in US0378331005. We have no matching booking. "
+        "Please confirm the trade details.",
+    )
 
 
 def test_other_actions_may_leave_the_query_empty() -> None:
@@ -248,10 +309,10 @@ def test_draft_sends_the_break_the_classification_and_the_placeholders() -> None
     assert request.agent == "drafter"
     assert request.schema == SCHEMA
     assert sent["classification"]["root_cause"] == "QUANTITY_BREAK"
-    assert sent["allowed_actions"] == ["CANCEL_AND_REBOOK", "CHASE_COUNTERPARTY", "ESCALATE"]
+    assert sent["allowed_actions"] == ["ESCALATE"]  # whose quantity is wrong is unknown
     assert "{quantity.theirs}" in sent["placeholders"]
     assert request.messages[0].text == describe_for_drafter(BREAK, CLASSIFIED)
-    assert result.output.action == ResolutionAction.CHASE_COUNTERPARTY
+    assert result.output.action == ResolutionAction.ESCALATE
 
 
 def test_an_unsupported_claim_gets_one_reask_saying_what_was_wrong() -> None:
