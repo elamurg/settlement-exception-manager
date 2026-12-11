@@ -145,6 +145,42 @@ class SSI:
         require_text("cash_account", self.cash_account)
 
 
+# The SSI fields a static data change can touch.
+SSI_FIELDS = frozenset({"custodian_bic", "safekeeping_account", "cash_account"})
+
+
+@dataclass(frozen=True, slots=True)
+class StaticDataChange:
+    """One edit to a counterparty's SSI on file: what changed, from what, to what, when, by whom.
+
+    The investigator uses these to explain SSI breaks: a break the day after someone
+    changed the BIC is usually caused by that change."""
+
+    change_id: str
+    party_id: str
+    currency: str
+    field: str
+    old_value: str
+    new_value: str
+    changed_at: datetime
+    changed_by: str
+
+    def __post_init__(self) -> None:
+        require_text("change_id", self.change_id)
+        require_text("party_id", self.party_id)
+        require_currency("currency", self.currency)
+        if self.field not in SSI_FIELDS:
+            raise InvalidModel(f"field must be one of {sorted(SSI_FIELDS)}: {self.field!r}")
+        require_text("old_value", self.old_value)
+        require_text("new_value", self.new_value)
+        if self.old_value == self.new_value:
+            raise InvalidModel(f"StaticDataChange {self.change_id} doesn't change anything.")
+        if self.field == "custodian_bic" and not BIC_PATTERN.fullmatch(self.new_value):
+            raise InvalidModel(f"new custodian BIC must be valid: {self.new_value!r}")
+        require_aware("changed_at", self.changed_at)
+        require_text("changed_by", self.changed_by)
+
+
 @dataclass(frozen=True, slots=True)
 class Trade:
     """Trade booked on our side."""
